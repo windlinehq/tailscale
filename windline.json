@@ -1,0 +1,36 @@
+{
+  "name": "windline-tailscale",
+  "shortname": "tailscale",
+  "displayName": "Tailscale",
+  "entry": "src/index.ts",
+  "permissions": [
+    "config.plugins.windline-tailscale.read",
+    "config.plugins.windline-tailscale.write"
+  ],
+  "config": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Tailscale",
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "routes": {
+        "title": "Serve routes",
+        "description": "Forward tailnet ports to services on 127.0.0.1. Reload the plugin to apply changes.",
+        "type": "array",
+        "default": [],
+        "maxItems": 16,
+        "x-windline": { "editable": true, "live": false, "control": "json" },
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "localPort", "tailnetPort"],
+          "properties": {
+            "mode": { "type": "string", "enum": ["https", "tcp"] },
+            "localPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
+            "tailnetPort": { "type": "integer", "minimum": 1, "maximum": 65535 }
+          }
+        }
+      }
+    }
+  }
+}

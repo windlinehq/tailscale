@@ -1,0 +1,14 @@
+{
+  "name": "@windline/tailscale",
+  "version": "0.1.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": { "test": "bun test", "typecheck": "tsc --noEmit" },
+  "devDependencies": {
+    "@windline/core": "link:../core",
+    "@windline/sdk": "0.7.1",
+    "@types/bun": "1.4.4",
+    "typescript": "~5.9.3"
+  }
+}
