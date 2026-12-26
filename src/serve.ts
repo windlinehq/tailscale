@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
-import { address, target, type Route } from "./routes";
+import { address, target, type Access, type Route } from "./routes";
 
 const exec = promisify(execFile);
 const reload = "Run windline plugin reload tailscale after fixing the problem.";
@@ -12,7 +12,8 @@ function executable() {
   return binary;
 }
 
-function failure(message: string) {
+function failure(message: string, funnel = false) {
+  if (funnel) return new Error("Tailscale Funnel failed. Check Funnel permission, HTTPS and MagicDNS for this device.");
   if (/access denied|permission denied|sudo|operator/i.test(message))
     return new Error("Tailscale denied access. Check Serve permissions for the Windline service account.");
   if (/https|certificate|enable serve/i.test(message))
@@ -44,24 +45,34 @@ type ServeConfig = {
   Foreground?: Record<string, ServeConfig>;
 };
 
-export function state(config: ServeConfig, route: Route, host: string) {
+export function inspect(config: ServeConfig, route: Route, host: string): {
+  state: "inactive" | "occupied" | "active"; liveAccess: Access | null;
+} {
   const port = route.tailnetPort;
   const key = host + ":" + port;
   const foreground = Object.values(config.Foreground ?? {});
   const listeners = [config, ...foreground];
   const onPort = (name: string) => name.endsWith(":" + port);
-  if (listeners.some(c => Object.entries(c.AllowFunnel ?? {}).some(([k, v]) => onPort(k) && v)))
-    return "funnel";
+  const publicListeners = listeners.filter(c =>
+    Object.entries(c.AllowFunnel ?? {}).some(([k, v]) => onPort(k) && v));
   const used = listeners.filter(c => c.TCP?.[port] || Object.keys(c.Web ?? {}).some(onPort));
-  if (!used.length) return "inactive";
-  // A background mapping belongs to someone else even if the target is identical.
+  const liveAccess = publicListeners.length ? "funnel" : used.length ? "serve" : null;
+  if (!liveAccess) return { state: "inactive", liveAccess };
+
+  // Only accept public access on the exact foreground listener we verified.
+  // Background entries and other hostnames on this port are conflicts.
   if (used.length === 1 && used[0] !== config) {
-    const tcp = used[0].TCP?.[port];
-    if (route.mode === "https"
-      ? tcp?.HTTPS && used[0].Web?.[key]?.Handlers?.["/"]?.Proxy === target(route)
-      : tcp?.TCPForward === "127.0.0.1:" + route.localPort) return "active";
+    const listener = used[0];
+    const tcp = listener.TCP?.[port];
+    const matchingTarget = route.mode === "https"
+      ? tcp?.HTTPS && listener.Web?.[key]?.Handlers?.["/"]?.Proxy === target(route)
+      : tcp?.TCPForward === "127.0.0.1:" + route.localPort;
+    const matchingAccess = route.access === "funnel"
+      ? publicListeners.length === 1 && listener.AllowFunnel?.[key] === true
+      : !publicListeners.length;
+    if (matchingTarget && matchingAccess) return { state: "active", liveAccess };
   }
-  return "occupied";
+  return { state: "occupied", liveAccess };
 }
 
 export async function status(routes: Route[]) {
@@ -74,7 +85,8 @@ export async function status(routes: Route[]) {
   const host = name.replace(/\.$/, "");
   const config: ServeConfig = await readJson(["serve", "status"]);
   return routes.map(route => ({
-    ...route, address: address(route, host), target: target(route), state: state(config, route, host),
+    ...route, access: route.access ?? "serve", address: address(route, host), target: target(route),
+    ...inspect(config, route, host),
   }));
 }
 
@@ -82,9 +94,11 @@ type Stop = () => Promise<void>;
 
 async function start(route: Route, children: Set<ChildProcess>, log: (message: string) => void): Promise<Stop> {
   const port = route.tailnetPort;
+  const access = route.access ?? "serve";
+  const label = access === "funnel" ? "Funnel" : "Serve";
   // No --bg. The foreground CLI owns a daemon watch session. Closing it
   // removes that session alone, even when other Serve routes exist.
-  const child = spawn(executable(), ["serve", "--" + route.mode + "=" + port, target(route)], {
+  const child = spawn(executable(), [access, "--" + route.mode + "=" + port, target(route)], {
     stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
   });
   let stderr = "";
@@ -99,7 +113,7 @@ async function start(route: Route, children: Set<ChildProcess>, log: (message: s
       resolve();
       if (ready && !stopping) {
         // Core may already have deactivated the logger during shutdown.
-        try { log(`Tailscale Serve stopped on port ${port}. ${reload}`); } catch {}
+        try { log(`Tailscale ${label} stopped on port ${port}. ${reload}`); } catch {}
       }
     });
   });
@@ -111,7 +125,7 @@ async function start(route: Route, children: Set<ChildProcess>, log: (message: s
     try { await closed; } finally { clearTimeout(timer); }
   }
 
-  // Serve writes its foreground banner after tailscaled accepts the route.
+  // Tailscale writes its foreground banner after tailscaled accepts the route.
   // Confirm the actual mapping through JSON before reporting success.
   const output = new Promise<void>(resolve => child.stdout.once("data", () => resolve()));
   child.stdout.resume();
@@ -119,16 +133,16 @@ async function start(route: Route, children: Set<ChildProcess>, log: (message: s
   try {
     await Promise.race([
       output,
-      closed.then(() => { throw failure(stderr); }),
+      closed.then(() => { throw failure(stderr, access === "funnel"); }),
       delay(8000, null, { signal: timeout.signal }).then(() => {
-        throw new Error("Serve timed out. Check Tailscale permissions and HTTPS settings.");
+        throw new Error(`${label} timed out. Check Tailscale permissions and HTTPS settings.`);
       }),
     ]);
     const [check] = await status([route]);
     if (check.state !== "active" || child.exitCode !== null || child.signalCode !== null)
-      throw new Error(`Could not verify private Tailscale Serve on port ${port}. Check tailscale serve status.`);
+      throw new Error(`Could not verify Tailscale ${label} on port ${port}. Check tailscale serve status.`);
     ready = true;
-    log(`Serving ${check.target} at ${check.address} on the tailnet.`);
+    log(`${label} (${access === "funnel" ? "public internet" : "tailnet only"}) ${check.address} to ${check.target}`);
     return stop;
   } catch (error) {
     await stop();
@@ -142,7 +156,7 @@ export async function serve(routes: Route[], log: (message: string) => void): Pr
   if (!routes.length) return async () => {};
   const conflict = (await status(routes)).find(r => r.state !== "inactive");
   if (conflict)
-    throw new Error(`Tailnet port ${conflict.tailnetPort} is already in use. Check tailscale serve status or choose another port.`);
+    throw new Error(`Port ${conflict.tailnetPort} is already in use. Check tailscale serve status or choose another port.`);
   const children = new Set<ChildProcess>();
   const stops: Stop[] = [];
   const terminate = () => { for (const child of children) child.kill("SIGTERM"); };
@@ -154,7 +168,7 @@ export async function serve(routes: Route[], log: (message: string) => void): Pr
   try {
     // The CLI updates one shared daemon config. Serialize writes to avoid stale revisions.
     for (const route of routes) stops.push(await start(route, children, log));
-    if (children.size !== routes.length) throw new Error("A Tailscale Serve process exited during startup.");
+    if (children.size !== routes.length) throw new Error("A Tailscale process exited during startup.");
     return stop;
   } catch (error) {
     await stop();

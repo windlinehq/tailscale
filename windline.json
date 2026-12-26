@@ -14,8 +14,8 @@
     "additionalProperties": false,
     "properties": {
       "routes": {
-        "title": "Serve routes",
-        "description": "Forward tailnet ports to services on 127.0.0.1. Reload the plugin to apply changes.",
+        "title": "Tailscale routes",
+        "description": "Serve is private to your tailnet. Funnel exposes a service to the public internet. Reload the plugin to apply changes.",
         "type": "array",
         "default": [],
         "maxItems": 16,
@@ -25,6 +25,7 @@
           "additionalProperties": false,
           "required": ["mode", "localPort", "tailnetPort"],
           "properties": {
+            "access": { "type": "string", "enum": ["serve", "funnel"], "description": "Omit for private Serve. Funnel is public." },
             "mode": { "type": "string", "enum": ["https", "tcp"] },
             "localPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
             "tailnetPort": { "type": "integer", "minimum": 1, "maximum": 65535 }

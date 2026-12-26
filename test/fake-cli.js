@@ -15,7 +15,7 @@ if (args.join(" ") === "status --peers=false --json") {
   console.log(JSON.stringify({ TCP: { 8080: { HTTP: true } }, Foreground }));
 } else {
   const [, mode, port] = /^--(https|tcp)=(\d+)$/.exec(args[1]) ?? [];
-  if (args[0] !== "serve" || !mode || args.length !== 3) throw new Error("Unexpected command");
+  if (!["serve", "funnel"].includes(args[0]) || !mode || args.length !== 3) throw new Error("Unexpected command");
   if (port === "5556") {
     console.error("access denied");
     process.exit(1);
@@ -24,6 +24,7 @@ if (args.join(" ") === "status --peers=false --json") {
   const config = mode === "https"
     ? { TCP: { [port]: { HTTPS: true } }, Web: { [name + ":" + port]: { Handlers: { "/": { Proxy: args[2] } } } } }
     : { TCP: { [port]: { TCPForward: args[2].replace(/^tcp:\/\//, "") } } };
+  if (args[0] === "funnel") config.AllowFunnel = { [name + ":" + port]: true };
   writeFileSync(path, JSON.stringify(config), { flag: "wx" });
   trace(args.join(" "));
   process.on("SIGTERM", () => {
@@ -31,6 +32,6 @@ if (args.join(" ") === "status --peers=false --json") {
     trace("stop " + port);
     process.exit(0);
   });
-  console.log("Available within your tailnet:");
+  console.log(args[0] === "funnel" ? "Available on the internet:" : "Available within your tailnet:");
   setInterval(() => {}, 60000);
 }
